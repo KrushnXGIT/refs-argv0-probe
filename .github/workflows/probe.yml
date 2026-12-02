@@ -1,0 +1,102 @@
+name: ReFS argv0 probe
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the probe
+        run: cargo build --release
+
+      - name: Get the uutils coreutils release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R uutils/coreutils -p '*x86_64-pc-windows-msvc.zip' -D uu
+          Expand-Archive (Get-ChildItem uu\*.zip).FullName -DestinationPath uu
+          Copy-Item (Get-ChildItem uu -Recurse -Filter coreutils.exe | Select-Object -First 1).FullName coreutils.exe
+          .\coreutils.exe --version
+
+      - name: Make a ReFS volume (R:)
+        shell: pwsh
+        run: |
+          $vhd = "$env:RUNNER_TEMP\refs.vhdx"
+          try {
+            New-VHD -Path $vhd -Dynamic -SizeBytes 4GB | Mount-VHD -PassThru | Initialize-Disk -PartitionStyle GPT -PassThru |
+              New-Partition -UseMaximumSize -DriveLetter R | Format-Volume -FileSystem ReFS -Confirm:$false | Out-Null
+          } catch {
+            "New-VHD failed ($_), using diskpart"
+            "create vdisk file=`"$vhd`" maximum=4096 type=expandable`nselect vdisk file=`"$vhd`"`nattach vdisk`ncreate partition primary`nformat fs=refs quick`nassign letter=R" |
+              Set-Content "$env:RUNNER_TEMP\dp.txt"
+            diskpart /s "$env:RUNNER_TEMP\dp.txt"
+          }
+          Get-Volume -DriveLetter R, C | Format-Table DriveLetter, FileSystem, Size -AutoSize
+
+      - name: Hardlink the probe and coreutils on ReFS (R:) and NTFS (C:)
+        shell: pwsh
+        run: |
+          foreach ($root in 'R:\t', 'C:\t') {
+            New-Item -ItemType Directory -Force $root | Out-Null
+            Copy-Item target\release\probe.exe "$root\a_first.exe"
+            foreach ($n in 'm_mid', 'z_last') { New-Item -ItemType HardLink -Path "$root\$n.exe" -Target "$root\a_first.exe" | Out-Null }
+            Copy-Item coreutils.exe "$root\cat.exe"
+            foreach ($n in 'coreutils', 'echo', 'ls') { New-Item -ItemType HardLink -Path "$root\$n.exe" -Target "$root\cat.exe" | Out-Null }
+            "== $root links of z_last.exe:"; fsutil hardlink list "$root\z_last.exe"
+          }
+
+      - name: cmd
+        shell: cmd
+        run: |
+          echo ===== cmd, ReFS, full path
+          R:\t\z_last.exe
+          R:\t\echo.exe hello
+          echo ===== cmd, ReFS, by name in its directory
+          pushd R:\t
+          z_last
+          echo.exe hello
+          popd
+          echo ===== cmd, NTFS, full path
+          C:\t\z_last.exe
+          C:\t\echo.exe hello
+          echo ===== cmd, NTFS, by name in its directory
+          pushd C:\t
+          z_last
+          echo.exe hello
+          popd
+          exit /b 0
+
+      - name: PowerShell
+        shell: pwsh
+        run: |
+          foreach ($root in 'R:\t', 'C:\t') {
+            "===== pwsh, $root, full path"; & "$root\z_last.exe"; & "$root\echo.exe" hello
+            "===== pwsh, $root, through PATH"; $old = $env:PATH; $env:PATH = "$root;$old"; z_last; echo.exe hello; $env:PATH = $old
+          }
+          exit 0
+
+      - name: MSYS2 bash
+        shell: cmd
+        run: |
+          echo ===== MSYS2 bash, ReFS
+          C:\msys64\usr\bin\bash.exe run.sh /r/t
+          echo ===== MSYS2 bash, NTFS
+          C:\msys64\usr\bin\bash.exe run.sh /c/t
+          exit /b 0
+
+      - name: Git Bash
+        shell: cmd
+        run: |
+          echo ===== Git Bash, ReFS
+          "C:\Program Files\Git\bin\bash.exe" run.sh /r/t
+          echo ===== Git Bash, NTFS
+          "C:\Program Files\Git\bin\bash.exe" run.sh /c/t
+          exit /b 0

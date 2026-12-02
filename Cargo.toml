@@ -1,0 +1,9 @@
+[package]
+name = "probe"
+version = "0.1.0"
+edition = "2021"
+description = "Print the name a Windows process was started as, by every API that reports it"
+
+[profile.release]
+opt-level = "z"
+strip = true
