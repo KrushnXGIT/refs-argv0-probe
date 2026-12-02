@@ -1,0 +1,99 @@
+name: Dev Drive clang probe
+
+# msys2/MINGW-packages#34098: with CLANG64 on ReFS, cc and clang (hardlinks of
+# c++.exe) compiled .c files as C++. Rebuild that layout on a ReFS Dev Drive, on
+# plain ReFS and on NTFS, and see which one makes cc think it is c++.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the probe
+        run: cargo build --release
+
+      - name: Make volumes (R = ReFS Dev Drive, S = plain ReFS)
+        shell: pwsh
+        run: |
+          foreach ($v in @(@{L='R'; Dev=$true}, @{L='S'; Dev=$false})) {
+            $vhd = "$env:RUNNER_TEMP\$($v.L).vhdx"
+            $part = New-VHD -Path $vhd -Dynamic -SizeBytes 20GB | Mount-VHD -PassThru | Initialize-Disk -PartitionStyle GPT -PassThru |
+              New-Partition -UseMaximumSize -DriveLetter $v.L
+            if ($v.Dev) {
+              try { $part | Format-Volume -DevDrive -Confirm:$false -Force | Out-Null; "R: formatted as a Dev Drive" }
+              catch { "Dev Drive format failed ($_), plain ReFS instead"; $part | Format-Volume -FileSystem ReFS -Confirm:$false | Out-Null }
+            } else { $part | Format-Volume -FileSystem ReFS -Confirm:$false | Out-Null }
+          }
+          Get-Volume -DriveLetter R, S, C | Format-Table DriveLetter, FileSystem, FileSystemLabel, Size -AutoSize
+          fsutil devdrv query R: 2>&1
+          fsutil devdrv query S: 2>&1
+
+      - name: Install CLANG64 clang
+        shell: cmd
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-clang-x86_64-clang >/dev/null && /clang64/bin/clang --version | head -1"
+
+      - name: Lay out c++.exe with cc/clang/clang++ hardlinks, and the probe and coreutils links
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R uutils/coreutils -p '*x86_64-pc-windows-msvc.zip' -D uu
+          Expand-Archive (Get-ChildItem uu\*.zip).FullName -DestinationPath uu
+          $coreutils = (Get-ChildItem uu -Recurse -Filter coreutils.exe | Select-Object -First 1).FullName
+          foreach ($root in 'R:\c', 'S:\c', 'C:\c') {
+            New-Item -ItemType Directory -Force "$root\bin" | Out-Null
+            Copy-Item C:\msys64\clang64\bin\*.dll "$root\bin\"
+            Copy-Item C:\msys64\clang64\bin\clang.exe "$root\bin\c++.exe"
+            foreach ($n in 'cc', 'clang', 'clang++') { New-Item -ItemType HardLink -Path "$root\bin\$n.exe" -Target "$root\bin\c++.exe" | Out-Null }
+            Copy-Item target\release\probe.exe "$root\bin\a_first.exe"
+            New-Item -ItemType HardLink -Path "$root\bin\z_last.exe" -Target "$root\bin\a_first.exe" | Out-Null
+            Copy-Item $coreutils "$root\bin\cat.exe"
+            New-Item -ItemType HardLink -Path "$root\bin\echo.exe" -Target "$root\bin\cat.exe" | Out-Null
+            "int main(void) { return 0; }" | Set-Content -Encoding ascii "$root\t.c"
+            "== $root links of cc.exe:"; fsutil hardlink list "$root\bin\cc.exe"
+          }
+
+      - name: cmd
+        shell: cmd
+        run: |
+          for %%R in (R S C) do call :one %%R
+          exit /b 0
+          :one
+          echo ===== cmd, %1:
+          for %%N in (cc clang c++ clang++) do (
+            %1:\c\bin\%%N.exe -dM -E %1:\c\t.c | findstr /c:"__cplusplus " >nul && echo   %%N: compiles .c as C++ || echo   %%N: compiles .c as C
+          )
+          %1:\c\bin\z_last.exe | findstr /i "argv GetModuleFileNameW GetFinalPath"
+          %1:\c\bin\echo.exe   echo.exe says hello
+          exit /b 0
+
+      - name: PowerShell
+        shell: pwsh
+        run: |
+          foreach ($d in 'R', 'S', 'C') {
+            "===== pwsh, ${d}:"
+            foreach ($n in 'cc', 'clang', 'c++', 'clang++') {
+              $cxx = & "${d}:\c\bin\$n.exe" -dM -E "${d}:\c\t.c" | Select-String '__cplusplus '
+              "  ${n}: compiles .c as " + $(if ($cxx) { 'C++' } else { 'C' })
+            }
+            & "${d}:\c\bin\z_last.exe" | Select-String 'argv|GetModuleFileNameW|GetFinalPath'
+            & "${d}:\c\bin\echo.exe" "  echo.exe says hello"
+          }
+          exit 0
+
+      - name: MSYS2 bash (CLANG64 environment)
+        shell: cmd
+        env:
+          MSYSTEM: CLANG64
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "for d in r s c; do echo \"===== MSYS2 bash, $d:\"; for n in cc clang c++ clang++; do if /$d/c/bin/$n.exe -dM -E /$d/c/t.c | grep -q '__cplusplus '; then echo \"  $n: compiles .c as C++\"; else echo \"  $n: compiles .c as C\"; fi; done; /$d/c/bin/z_last.exe | grep -E 'argv|GetModuleFileNameW|GetFinalPath'; /$d/c/bin/echo.exe '  echo.exe says hello'; done"
+          exit /b 0
