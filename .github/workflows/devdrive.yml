@@ -37,8 +37,9 @@ jobs:
             } else { $part | Format-Volume -FileSystem ReFS -Confirm:$false | Out-Null }
           }
           Get-Volume -DriveLetter R, S, C | Format-Table DriveLetter, FileSystem, FileSystemLabel, Size -AutoSize
-          fsutil devdrv query R: 2>&1
-          fsutil devdrv query S: 2>&1
+          fsutil devdrv query R: 2>&1 | Select-Object -First 3
+          fsutil fsinfo refsinfo R: 2>&1 | Select-String 'REFS Version'
+          exit 0
 
       - name: Install CLANG64 clang
         shell: cmd
