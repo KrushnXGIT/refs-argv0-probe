@@ -13,7 +13,11 @@ permissions:
 
 jobs:
   probe:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
     steps:
       - uses: actions/checkout@v4
 
@@ -72,7 +76,7 @@ jobs:
           for %%N in (cc clang c++ clang++) do (
             %1:\c\bin\%%N.exe -dM -E %1:\c\t.c | findstr /c:"__cplusplus " >nul && echo   %%N: compiles .c as C++ || echo   %%N: compiles .c as C
           )
-          %1:\c\bin\z_last.exe | findstr /i "argv GetModuleFileNameW GetFinalPath"
+          %1:\c\bin\z_last.exe
           %1:\c\bin\echo.exe   echo.exe says hello
           exit /b 0
 
@@ -85,7 +89,7 @@ jobs:
               $cxx = & "${d}:\c\bin\$n.exe" -dM -E "${d}:\c\t.c" | Select-String '__cplusplus '
               "  ${n}: compiles .c as " + $(if ($cxx) { 'C++' } else { 'C' })
             }
-            & "${d}:\c\bin\z_last.exe" | Select-String 'argv|GetModuleFileNameW|GetFinalPath'
+            & "${d}:\c\bin\z_last.exe"
             & "${d}:\c\bin\echo.exe" "  echo.exe says hello"
           }
           exit 0
@@ -95,5 +99,5 @@ jobs:
         env:
           MSYSTEM: CLANG64
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "for d in r s c; do echo \"===== MSYS2 bash, $d:\"; for n in cc clang c++ clang++; do if /$d/c/bin/$n.exe -dM -E /$d/c/t.c | grep -q '__cplusplus '; then echo \"  $n: compiles .c as C++\"; else echo \"  $n: compiles .c as C\"; fi; done; /$d/c/bin/z_last.exe | grep -E 'argv|GetModuleFileNameW|GetFinalPath'; /$d/c/bin/echo.exe '  echo.exe says hello'; done"
+          C:\msys64\usr\bin\bash.exe -lc "for d in r s c; do echo \"===== MSYS2 bash, $d:\"; for n in cc clang c++ clang++; do if /$d/c/bin/$n.exe -dM -E /$d/c/t.c | grep -q '__cplusplus '; then echo \"  $n: compiles .c as C++\"; else echo \"  $n: compiles .c as C\"; fi; done; /$d/c/bin/z_last.exe; /$d/c/bin/echo.exe '  echo.exe says hello'; done"
           exit /b 0
